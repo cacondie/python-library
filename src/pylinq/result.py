@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .option import Option
 
 
 class Result[T, E]:
@@ -127,17 +131,21 @@ class Result[T, E]:
 
         raise AssertionError("Unknown Result variant")
 
-    # def ok(self) -> Option[T]:
-    #     """
-    #     Converts from Result<T, E> to Option<T>, discarding the error.
-    #     """
-    #     return Some(self._value if isinstance(self, Ok) else NoneOption)
+    def ok(self) -> Option[T]:
+        """
+        Converts from Result<T, E> to Option<T>, discarding the error.
+        """
+        from .option import NoneOption, Some  # local import: option.py imports this module
 
-    # def err(self) -> Option[E]:
-    #     """
-    #     Converts from Result<T, E> to Option<E>, discarding the value.
-    #     """
-    #     return Err(self._error) if isinstance(self, Err) else NoneOption)
+        return Some(self._value) if isinstance(self, Ok) else NoneOption
+
+    def err(self) -> Option[E]:
+        """
+        Converts from Result<T, E> to Option<E>, discarding the value.
+        """
+        from .option import NoneOption, Some  # local import: option.py imports this module
+
+        return Some(self._error) if isinstance(self, Err) else NoneOption
 
 
 class Ok[T, E](Result[T, E]):
@@ -149,6 +157,12 @@ class Ok[T, E](Result[T, E]):
     def __repr__(self) -> str:
         return f"Ok(Result(_value: {self._value}))"
 
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Ok) and bool(self._value == other._value)
+
+    def __hash__(self) -> int:
+        return hash(("Ok", self._value))
+
 
 class Err[T, E](Result[T, E]):
     _error: E
@@ -158,3 +172,9 @@ class Err[T, E](Result[T, E]):
 
     def __repr__(self) -> str:
         return f"Err(Result(_error: {self._error}))"
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Err) and bool(self._error == other._error)
+
+    def __hash__(self) -> int:
+        return hash(("Err", self._error))

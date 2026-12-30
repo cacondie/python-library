@@ -4,7 +4,7 @@ from abc import ABC
 from collections.abc import Callable
 from typing import Any, Literal
 
-# from .result import Err, Ok, Result
+from .result import Err, Ok, Result
 
 
 class Option[T](ABC):
@@ -49,13 +49,16 @@ class Some[T](Option[T]):
     def __init__(self, value: T) -> None:
         self.value = value
 
-    def __repr__(self):
-        return f"Some({self.value})"
+    def __repr__(self) -> str:
+        return f"Some({self.value!r})"
 
     def __eq__(self, other_value: object) -> bool:
         if not isinstance(other_value, Some):
             return False
-        return self.value == other_value.unwrap()
+        return bool(self.value == other_value.value)
+
+    def __hash__(self) -> int:
+        return hash(("Some", self.value))
 
 
 class None_[T](Option[T]):
@@ -67,6 +70,9 @@ class None_[T](Option[T]):
 
     def __eq__(self, value) -> bool:
         return value is None or isinstance(value, None_)
+
+    def __hash__(self) -> int:
+        return hash(None)
 
 
 NoneOption: Option[Any] = None_()

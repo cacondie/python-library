@@ -5,7 +5,7 @@ import functools
 import itertools
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Iterator
-from typing import Any, TypeVar, cast, overload
+from typing import Any, cast, overload
 
 from .functional_helpers import (
     filter_concurrent,
@@ -15,16 +15,17 @@ from .functional_helpers import (
     map_concurrent,
 )
 
-T = TypeVar("T")  # Any Type
-U = TypeVar("U")  # Any Other Type
-K = TypeVar("K")  # Key Type
-V = TypeVar("V")  # Value Type
-GK = TypeVar("GK")  # Group Key type - assume this is added at the top
-IK = TypeVar("IK")  # Inner Key type for sub-dictionary - assume this is added at the top
-IV = TypeVar("IV")  # Inner Value type for sub-dictionary - assume this is added at the top
-
-
 class PyLinq[T]:
+    """
+    A LINQ-style wrapper around a list.
+
+    Type parameter naming used by the methods below:
+        T: element type of this collection
+        U: element type of another collection / result of a selector
+        K: key type, V: value type
+        GK: group key, IK: inner dictionary key, IV: inner dictionary value
+    """
+
     _items: list[T]
 
     def __init__(self, iterable: Iterable[T] | None = None) -> None:
@@ -47,7 +48,7 @@ class PyLinq[T]:
             return self._items == other._items
         elif isinstance(other, list):
             return self._items == other
-        raise NotImplementedError(f"Not able to compare PyLinq to {type(other)}")
+        return NotImplemented
 
     @overload
     def __getitem__(self, index: int) -> T: ...
@@ -66,7 +67,7 @@ class PyLinq[T]:
         return iter(self._items)
 
     def __iadd__(self, other: Iterable[T]) -> PyLinq[T]:
-        self._items.extend(other)
+        self._extend_items(other)
         return self
 
     def __len__(self) -> int:
@@ -79,7 +80,7 @@ class PyLinq[T]:
         if isinstance(index, slice):
             if not isinstance(value, Iterable):
                 raise TypeError("Can only assign an iterable to a slice")
-            self._items[index] = value  # type: ignore
+            self._items[index] = value
         else:
             self._items[index] = cast(T, value)
 
@@ -90,7 +91,7 @@ class PyLinq[T]:
         """Add an item to the list"""
         return self.append(item)
 
-    def aggregate(self, initial: U, func: Callable[[U, T], U]) -> U:
+    def aggregate[U](self, initial: U, func: Callable[[U, T], U]) -> U:
         """Aggregate elements using a function. A wrapper around the 'reduce' function"""
         return self.reduce(initial, func)
 
@@ -105,8 +106,9 @@ class PyLinq[T]:
         return any(predicate(item) for item in self._items)
 
     def append(self, item: T) -> PyLinq[T]:
+        """Append an item to the list (in place) and return this instance for chaining."""
         self._items.append(item)
-        return PyLinq(self._items)
+        return self
 
     def average(self, selector: Callable[[T], int | float] | None = None) -> float:
         """Average of elements, optionally using a selector."""
@@ -156,9 +158,12 @@ class PyLinq[T]:
         """Count occurrences of a specific value in the collection."""
         return self._items.count(value)
 
-    def count_values(self, case_sensitive: bool = True) -> dict[T, int]:
-        """Count occurrences of each unique value in the collection."""
-        counts: dict[T, int] = defaultdict(int)
+    def count_values(self, case_sensitive: bool = True) -> dict[Any, int]:
+        """
+        Count occurrences of each unique value in the collection.
+        With case_sensitive=False, strings are counted (and keyed) by their lowercase form.
+        """
+        counts: dict[Any, int] = defaultdict(int)
 
         if not case_sensitive:
             for item in self._items:
@@ -206,32 +211,51 @@ class PyLinq[T]:
         return default
 
     def except_for(self, other: Iterable[T]) -> PyLinq[T]:
-        """Return elements from this sequence that aren't in the other sequence."""
+        """Return the distinct elements from this sequence that aren't in the other sequence (LINQ's Except)."""
         other_set = set(other)
-        return PyLinq([item for item in self._items if item not in other_set])
+        return PyLinq([item for item in self._items if item not in other_set]).distinct()
 
     def extend(self, other: Iterable[T]) -> PyLinq[T]:
-        return self.concat(other)
+        """
+        Extend this collection in place (like list.extend) and return a new PyLinq
+        holding the combined items, so the chain can continue.
+
+        Because the returned PyLinq is a separate object, methods chained off it
+        that mutate (append, insert, remove, ...) don't affect this collection.
+        """
+        self._extend_items(other)
+        return PyLinq(self._items)
+
+    def _extend_items(self, other: Iterable[T]) -> None:
+        # Hand list.extend the underlying list of another PyLinq: list.extend copes with
+        # being given its own list (p.extend(p)), but iterating a PyLinq over itself while
+        # appending to it would never end.
+        self._items.extend(other._items if isinstance(other, PyLinq) else other)
 
     def filter(self, predicate: Callable[[T], bool]) -> PyLinq[T]:
         return PyLinq(filter(predicate, self._items))
 
-    def filter_then_map(self, predicate: Callable[[T], bool], selector: Callable[[T], U]) -> PyLinq[U]:
+    def filter_then_map[U](self, predicate: Callable[[T], bool], selector: Callable[[T], U]) -> PyLinq[U]:
         return PyLinq(filter_map(predicate, selector, self._items))
 
     def filter_concurrent(self, predicate: Callable[[T], bool], max_workers: int | None = None) -> PyLinq[T]:
         return PyLinq(filter_concurrent(predicate, self._items, max_workers))
 
     def first(self, predicate: Callable[[T], bool] | None = None) -> T:
-        """First element matching predicate, or first element if no predicate."""
-        if len(self._items) == 0:
-            raise IndexError("No items list")
+        """
+        First element matching predicate, or first element if no predicate.
+
+        Raises:
+            ValueError: If the sequence is empty or no element satisfies the predicate.
+        """
+        if not self._items:
+            raise ValueError("Sequence contains no elements")
         if predicate is None:
             return self._items[0]
         for item in self._items:
             if predicate(item):
                 return item
-        raise RuntimeError("No value matching predicate")
+        raise ValueError("No element satisfies the condition")
 
     def first_or_default(self, default: T | None = None, predicate: Callable[[T], bool] | None = None) -> T | None:
         """First element matching predicate, or default if none found."""
@@ -244,7 +268,7 @@ class PyLinq[T]:
                 return item
         return default
 
-    def flatten(self: Iterable[Iterable[U]]) -> PyLinq[U]:
+    def flatten[U](self: Iterable[Iterable[U]]) -> PyLinq[U]:
         """Flatten one level of nested iterables into a new collection, preserving order."""
         return PyLinq(itertools.chain.from_iterable(self))
 
@@ -252,7 +276,7 @@ class PyLinq[T]:
         """Perform an action on each element."""
         for_each(action, self._items)
 
-    def for_each_expanded(self, expander: Callable[[T], Iterable[U]], action: Callable[[T, U], None]) -> None:
+    def for_each_expanded[U](self, expander: Callable[[T], Iterable[U]], action: Callable[[T, U], None]) -> None:
         """
         For each element in the collection, expands it into a sequence of sub-elements
         and performs an action on each (original_element, sub_element) pair.
@@ -285,7 +309,7 @@ class PyLinq[T]:
         self._items.insert(index, item)
         return self
 
-    def inner_join(self, inner: Iterable[U], outer_key_selector: Callable[[T], K], inner_key_selector: Callable[[U], K], result_selector: Callable[[T, U], V]) -> PyLinq[V]:
+    def inner_join[U, K, V](self, inner: Iterable[U], outer_key_selector: Callable[[T], K], inner_key_selector: Callable[[U], K], result_selector: Callable[[T, U], V]) -> PyLinq[V]:
         """Inner join with another sequence."""
         inner_dict = defaultdict(list)
         for item in inner:
@@ -302,9 +326,9 @@ class PyLinq[T]:
         return PyLinq(result)
 
     def intersect(self, other: Iterable[T]) -> PyLinq[T]:
-        """Return elements that exist in both sequences."""
+        """Return the distinct elements that exist in both sequences, in this sequence's order."""
         other_set = set(other)
-        return PyLinq([item for item in self._items if item in other_set])
+        return PyLinq([item for item in self._items if item in other_set]).distinct()
 
     def join(self, separator: str) -> str:
         """
@@ -319,7 +343,7 @@ class PyLinq[T]:
         """
         return separator.join(str(item) for item in self._items)
 
-    def group_by(self, key_selector: Callable[[T], K]) -> PyLinq[tuple[K, PyLinq[T]]]:
+    def group_by[K](self, key_selector: Callable[[T], K]) -> PyLinq[tuple[K, PyLinq[T]]]:
         """Group elements by key."""
         groups: dict[K, list[T]] = defaultdict(list)
         for item in self._items:
@@ -328,7 +352,12 @@ class PyLinq[T]:
         return PyLinq([(key, PyLinq(items)) for key, items in groups.items()])
 
     def last(self, predicate: Callable[[T], bool] | None = None) -> T:
-        """Last element matching predicate, or last element if no predicate."""
+        """
+        Last element matching predicate, or last element if no predicate.
+
+        Raises:
+            ValueError: If the sequence is empty or no element satisfies the predicate.
+        """
         if not self._items:
             raise ValueError("Sequence contains no elements")
         if predicate is None:
@@ -349,13 +378,13 @@ class PyLinq[T]:
                 return item
         return default
 
-    def map(self, selector: Callable[[T], U]) -> PyLinq[U]:
+    def map[U](self, selector: Callable[[T], U]) -> PyLinq[U]:
         return PyLinq(map(selector, self._items))
 
-    def map_concurrent(self, selector: Callable[[T], U], max_workers: int | None = None) -> PyLinq[U]:
+    def map_concurrent[U](self, selector: Callable[[T], U], max_workers: int | None = None) -> PyLinq[U]:
         return PyLinq(map_concurrent(selector, self._items, max_workers))
 
-    async def map_concurrent_async(self, selector: Callable[[T], Awaitable[U]], max_concurrency: int | None = None) -> PyLinq[U]:
+    async def map_concurrent_async[U](self, selector: Callable[[T], Awaitable[U]], max_concurrency: int | None = None) -> PyLinq[U]:
         """Apply an async selector concurrently, preserving the input order."""
         if max_concurrency is not None and max_concurrency < 1:
             raise ValueError("max_concurrency must be greater than zero")
@@ -410,7 +439,7 @@ class PyLinq[T]:
         self._items.insert(0, item)
         return self
 
-    def reduce(self, initial: U, func: Callable[[U, T], U]) -> U:
+    def reduce[U](self, initial: U, func: Callable[[U, T], U]) -> U:
         return functools.reduce(func, self._items, initial)
 
     def remove(self, item: T) -> PyLinq[T]:
@@ -422,16 +451,16 @@ class PyLinq[T]:
         """Reverse the list"""
         return PyLinq(self._items[::-1])
 
-    def select(self, selector: Callable[[T], U]) -> PyLinq[U]:
+    def select[U](self, selector: Callable[[T], U]) -> PyLinq[U]:
         return self.map(selector)
 
     @overload
-    def select_many(self, collection_selector: Callable[[T], Iterable[U]]) -> PyLinq[U]: ...
+    def select_many[U](self, collection_selector: Callable[[T], Iterable[U]]) -> PyLinq[U]: ...
 
     @overload
-    def select_many(self, collection_selector: Callable[[T], Iterable[U]], result_selector: Callable[[T, U], V]) -> PyLinq[V]: ...
+    def select_many[U, V](self, collection_selector: Callable[[T], Iterable[U]], result_selector: Callable[[T, U], V]) -> PyLinq[V]: ...
 
-    def select_many(self, collection_selector: Callable[[T], Iterable[Any]], result_selector: Callable[[T, Any], Any] | None = None) -> PyLinq[U]:
+    def select_many(self, collection_selector: Callable[[T], Iterable[Any]], result_selector: Callable[[T, Any], Any] | None = None) -> PyLinq[Any]:
         """
         Projects each element of a sequence to an iterable and flattens
         the resulting sequences into one sequence.
@@ -471,30 +500,36 @@ class PyLinq[T]:
         return all(a == b for a, b in zip(self._items, other_list))
 
     def single(self, predicate: Callable[[T], bool] | None = None) -> T:
-        """The only element that matches the predicate, or only element if no predicate."""
-        if predicate is None:
-            if len(self._items) != 1:
-                raise ValueError(f"Sequence contains {len(self._items)} elements, not exactly one")
-            return self._items[0]
-        result = None
-        found = False
-        for item in self._items:
-            if predicate(item):
-                if found:
-                    raise ValueError("More than one element satisfies the condition")
-                result = item
-                found = True
+        """
+        The only element that matches the predicate, or the only element if no predicate.
 
-        if not found:
+        Raises:
+            ValueError: If the sequence is empty, no element satisfies the predicate,
+                        or more than one element does.
+        """
+        matches = self._matches(predicate)
+        if len(matches) == 1:
+            return matches[0]
+        if not self._items:
+            raise ValueError("Sequence contains no elements")
+        if predicate is None:
+            raise ValueError("Sequence contains more than one element")
+        if not matches:
             raise ValueError("No element satisfies the condition")
-        return result  # type: ignore
+        raise ValueError("More than one element satisfies the condition")
 
     def single_or_default(self, default: T | None = None, predicate: Callable[[T], bool] | None = None) -> T | None:
-        """The only element that matches the predicate, or default."""
-        try:
-            return self.single(predicate)
-        except ValueError:
-            return default
+        """
+        The only element that matches the predicate (or the only element if no predicate),
+        otherwise default when there are zero or several. Errors raised by the predicate propagate.
+        """
+        matches = self._matches(predicate)
+        return matches[0] if len(matches) == 1 else default
+
+    def _matches(self, predicate: Callable[[T], bool] | None, limit: int = 2) -> list[T]:
+        """Up to `limit` elements satisfying the predicate (all elements if no predicate)."""
+        candidates = self._items if predicate is None else (item for item in self._items if predicate(item))
+        return list(itertools.islice(candidates, limit))
 
     def skip(self, count: int) -> PyLinq[T]:
         """Skip the specified number of elements."""
@@ -531,19 +566,25 @@ class PyLinq[T]:
                 break
         return PyLinq(result)
 
-    def to_dict(self, key_selector: Callable[[T], K], value_selector: Callable[[T], V] | None = None) -> dict[K, V]:
+    @overload
+    def to_dict[K](self, key_selector: Callable[[T], K]) -> dict[K, T]: ...
+
+    @overload
+    def to_dict[K, V](self, key_selector: Callable[[T], K], value_selector: Callable[[T], V]) -> dict[K, V]: ...
+
+    def to_dict[K, V](self, key_selector: Callable[[T], K], value_selector: Callable[[T], V] | None = None) -> dict[K, Any]:
         """Convert to a Python dictionary."""
         if value_selector:
             return {key_selector(item): value_selector(item) for item in self._items}
-        return {key_selector(item): item for item in self._items}  # type: ignore
+        return {key_selector(item): item for item in self._items}
 
     @overload
-    def to_grouped_dictionary(self, group_key_selector: Callable[[T], GK], inner_key_selector: Callable[[T], IK]) -> dict[GK, dict[IK, T]]: ...
+    def to_grouped_dictionary[GK, IK](self, group_key_selector: Callable[[T], GK], inner_key_selector: Callable[[T], IK]) -> dict[GK, dict[IK, T]]: ...
 
     @overload
-    def to_grouped_dictionary(self, group_key_selector: Callable[[T], GK], inner_key_selector: Callable[[T], IK], inner_value_selector: Callable[[T], IV]) -> dict[GK, dict[IK, IV]]: ...
+    def to_grouped_dictionary[GK, IK, IV](self, group_key_selector: Callable[[T], GK], inner_key_selector: Callable[[T], IK], inner_value_selector: Callable[[T], IV]) -> dict[GK, dict[IK, IV]]: ...
 
-    def to_grouped_dictionary(self, group_key_selector: Callable[[T], GK], inner_key_selector: Callable[[T], IK], inner_value_selector: Callable[[T], IV] | None = None) -> dict[GK, dict[IK, Any]]:
+    def to_grouped_dictionary[GK, IK, IV](self, group_key_selector: Callable[[T], GK], inner_key_selector: Callable[[T], IK], inner_value_selector: Callable[[T], IV] | None = None) -> dict[GK, dict[IK, Any]]:
         """
         Groups elements by a key and then transforms each group into a dictionary.
 
@@ -569,6 +610,7 @@ class PyLinq[T]:
         result_dictionary: dict[GK, dict[IK, Any]] = {}
 
         for group_key, group_items_pylinq in grouped_data:
+            inner_dict: dict[IK, Any]
             if inner_value_selector is not None:
                 inner_dict = group_items_pylinq.to_dict(key_selector=inner_key_selector, value_selector=inner_value_selector)
             else:
@@ -585,7 +627,7 @@ class PyLinq[T]:
         """Convert to a tuple of items"""
         return tuple(self._items)
 
-    def to_pyarrow_array(self, **kwargs) -> Any:
+    def to_pyarrow_array(self, **kwargs: Any) -> Any:
         """
         Converts the PyLinq collection to a pyarrow Array.
 
@@ -607,15 +649,11 @@ class PyLinq[T]:
         if not self._items:
             raise ValueError("Cannot convert empty sequence to pyarrow Array")
         try:
-            import pyarrow as pa  # pyright: ignore[reportMissingImports]  # optional dependency
+            import pyarrow as pa  # type: ignore[import-not-found]  # pyright: ignore[reportMissingImports]  # optional dependency
         except ImportError:
             raise ImportError("The 'to_pyarrow_array' method requires the 'pyarrow' library. Please install it using 'pip install pyarrow'.") from None
-        try:
-            # Pass the internal list and any extra kwargs to pa.array
-            return pa.array(self._items, **kwargs)
-        except Exception as e:
-            # Catch other potential errors during conversion
-            raise RuntimeError(f"An unexpected error occurred during PyArrow conversion: {e}") from e
+        # Conversion errors (e.g. pyarrow.lib.ArrowTypeError) propagate unchanged, as documented above.
+        return pa.array(self._items, **kwargs)
 
     def to_set(self) -> set[T]:
         """Convert to a set of items"""
@@ -634,7 +672,7 @@ class PyLinq[T]:
             # Returns: [[1, 2, 3], ['a', 'b', 'c']]
 
         Returns:
-            A list where each inner list represents a column from the original data.
+            A PyLinq where each inner PyLinq represents a column from the original data.
 
         Raises:
             TypeError: If the items within the PyLinq object are not iterable themselves.
@@ -651,11 +689,11 @@ class PyLinq[T]:
             raise RuntimeError(f"An unexpected error occurred during transpose: {e}") from e
 
     def union(self, other: Iterable[T]) -> PyLinq[T]:
-        """Return the union of two sequences."""
-        return PyLinq(set(self._items).union(other))
+        """Return the distinct elements of both sequences, preserving order (LINQ's Union)."""
+        return self.concat(other).distinct()
 
     def where(self, predicate: Callable[[T], bool]) -> PyLinq[T]:
         return self.filter(predicate)
 
-    def zip(self, other: Iterable[U]) -> PyLinq[tuple[T, U]]:
+    def zip[U](self, other: Iterable[U]) -> PyLinq[tuple[T, U]]:
         return PyLinq(zip(self._items, other))

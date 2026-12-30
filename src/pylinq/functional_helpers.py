@@ -1,9 +1,11 @@
+from __future__ import annotations
+
 import itertools
 import multiprocessing
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Optional
+from typing import Any
 
 
 def map_to_list[T, U](selector: Callable[[T], U], collection: Iterable[T]) -> list[U]:
@@ -16,7 +18,7 @@ def filter_map[T, U](filter_function: Callable[[T], bool], map_function: Callabl
             yield map_function(item)
 
 
-def filter_concurrent[T](predicate: Callable[[T], bool], collection: Iterable[T], max_number_of_workers: Optional[int] = None) -> list[T]:
+def filter_concurrent[T](predicate: Callable[[T], bool], collection: Iterable[T], max_number_of_workers: int | None = None) -> list[T]:
     """
     Filters a collection based on a predicate function applied concurrently.
     Best functions that have some sort of waiting (like IO or network calls).
@@ -88,7 +90,7 @@ def for_each_expanded_multiple_actions[T, U](expander: Callable[[T], Iterable[U]
                     action(item_t, item_u)
 
 
-def for_each_concurrent[T](action: Callable[[T], None], collection: Iterable[T], max_number_of_workers: Optional[int] = None) -> None:
+def for_each_concurrent[T](action: Callable[[T], None], collection: Iterable[T], max_number_of_workers: int | None = None) -> None:
     """
     Applies an action to each item in a collection concurrently.
     Best actions that have some sort of waiting (like IO or network calls).
@@ -96,7 +98,7 @@ def for_each_concurrent[T](action: Callable[[T], None], collection: Iterable[T],
     map_concurrent(action, collection, max_number_of_workers)
 
 
-def map_concurrent[T, U](map_function: Callable[[T], U], collection: Iterable[T], max_number_of_workers: Optional[int] = None) -> list[U]:
+def map_concurrent[T, U](map_function: Callable[[T], U], collection: Iterable[T], max_number_of_workers: int | None = None) -> list[U]:
     """
     Applies a transformation function to each item in a collection concurrently.
     Best functions that have some sort of waiting (like IO or network calls).
@@ -166,7 +168,7 @@ class Pipe:
     def __init__(self, value: Any) -> None:
         self._value = value
 
-    def then(self, func, *args, **kwargs) -> "Pipe":
+    def then(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Pipe:
         return Pipe(func(self._value, *args, **kwargs))
 
     @property

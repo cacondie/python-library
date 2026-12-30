@@ -1,8 +1,11 @@
+import asyncio
+import sys
+import types
 from unittest import TestCase
 from unittest import mock
 import threading
 import time
-from src.pylinq.pylinq import PyLinq
+from pylinq.pylinq import PyLinq
 
 
 class PyLinqTests(TestCase):
@@ -175,8 +178,8 @@ class PyLinqTests(TestCase):
         self.assertTrue(PyLinq([1, 2, 3]) == PyLinq([1, 2, 3]))
         self.assertTrue(PyLinq([1, 2, 3]) == [1, 2, 3])
         self.assertFalse(PyLinq([1, 2, 3]) == PyLinq([1, 2, 4]))
-        with self.assertRaises(NotImplementedError):
-            PyLinq([1, 2, 3]) == "not comparable"
+        self.assertFalse(PyLinq([1, 2, 3]) == "not comparable")
+        self.assertTrue(PyLinq([1, 2, 3]) != None)  # noqa: E711
         
         # Test __getitem__
         nums = PyLinq([1, 2, 3, 4, 5])
@@ -189,6 +192,8 @@ class PyLinqTests(TestCase):
         nums = PyLinq([1, 2, 3])
         nums += [4, 5, 6]
         self.assertEqual(nums.to_list(), [1, 2, 3, 4, 5, 6])
+        nums += nums  # adding a collection to itself must terminate
+        self.assertEqual(nums.to_list(), [1, 2, 3, 4, 5, 6, 1, 2, 3, 4, 5, 6])
         
         # Test __len__
         self.assertEqual(len(PyLinq([1, 2, 3, 4, 5])), 5)
@@ -277,10 +282,29 @@ class PyLinqTests(TestCase):
         self.assertEqual(result.to_list(), [1, 2, 3, 4, 5, 6])
         self.assertEqual(nums1.to_list(), [1, 2, 3])  # Original unchanged
         
-        # Test extend (alias for concat)
-        result = nums1.extend(nums2)
+    def test_extend_mutates_and_returns_new_collection(self):
+        nums = PyLinq([1, 2, 3])
+        result = nums.extend([4, 5])
+        self.assertEqual(nums.to_list(), [1, 2, 3, 4, 5], "extend changes the original, like list.extend")
+        self.assertEqual(result.to_list(), [1, 2, 3, 4, 5])
+        self.assertIsNot(result, nums, "extend returns a new PyLinq for chaining")
+
+        # Chained mutations act on the returned collection, not the original
+        result.append(6)
+        self.assertEqual(nums.to_list(), [1, 2, 3, 4, 5])
         self.assertEqual(result.to_list(), [1, 2, 3, 4, 5, 6])
-        self.assertEqual(nums1.to_list(), [1, 2, 3])  # Original unchanged
+
+        # Chaining continues
+        self.assertEqual(PyLinq([1]).extend([2, 3]).map(lambda x: x * 10).to_list(), [10, 20, 30])
+
+        # Generators are consumed exactly once
+        gen_source = PyLinq([1])
+        self.assertEqual(gen_source.extend(x for x in [2, 3]).to_list(), [1, 2, 3])
+        self.assertEqual(gen_source.to_list(), [1, 2, 3])
+
+        # Extending with itself, like list.extend
+        doubled = PyLinq([1, 2])
+        self.assertEqual(doubled.extend(doubled).to_list(), [1, 2, 1, 2])
 
     def test_contains_and_count(self):
         nums = PyLinq([1, 2, 3, 4, 5])
@@ -381,12 +405,14 @@ class PyLinqTests(TestCase):
         self.assertEqual(nums.first(lambda x: x > 3), 4)
         
         # Test first with no match
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(ValueError, "No element satisfies the condition"):
             nums.first(lambda x: x > 10)
         
         # Test first on empty sequence
-        with self.assertRaises(IndexError):
+        with self.assertRaisesRegex(ValueError, "Sequence contains no elements"):
             PyLinq().first()
+        with self.assertRaisesRegex(ValueError, "Sequence contains no elements"):
+            PyLinq().first(lambda x: True)
         
         # Test first_or_default with no predicate
         self.assertEqual(nums.first_or_default(0), 1)
@@ -743,3 +769,241 @@ class PyLinqTests(TestCase):
         result = nums.zip(short_seq)
         expected = [(1, 10), (2, 20), (3, 30)]
         self.assertEqual(result.to_list(), expected)
+
+    def test_add_and_append_return_same_instance(self):
+        nums = PyLinq([1, 2])
+        self.assertIs(nums.append(3), nums)
+        self.assertIs(nums.add(4), nums)
+        self.assertEqual(nums.to_list(), [1, 2, 3, 4])
+
+    def test_eq_with_unrelated_types(self):
+        self.assertNotEqual(PyLinq([1]), None)
+        self.assertNotEqual(PyLinq([1]), (1,))
+        self.assertIn(PyLinq([1]), ["x", PyLinq([1])])
+
+    def test_filter_then_map(self):
+        nums = PyLinq([1, 2, 3, 4, 5, 6])
+        self.assertEqual(nums.filter_then_map(lambda x: x % 2 == 0, str).to_list(), ["2", "4", "6"])
+        self.assertEqual(PyLinq().filter_then_map(lambda x: True, str).to_list(), [])
+
+    def test_filter_concurrent(self):
+        nums = PyLinq(list(range(10)))
+        self.assertEqual(nums.filter_concurrent(lambda x: x % 3 == 0, max_workers=2).to_list(), [0, 3, 6, 9])
+        self.assertEqual(nums.filter_concurrent(lambda x: x > 7).to_list(), [8, 9])
+
+    def test_map_concurrent(self):
+        nums = PyLinq([1, 2, 3, 4])
+        self.assertEqual(nums.map_concurrent(lambda x: x * x, max_workers=2).to_list(), [1, 4, 9, 16])
+        self.assertEqual(nums.map_concurrent(str).to_list(), ["1", "2", "3", "4"])
+
+    def test_for_each_expanded(self):
+        data = PyLinq([
+            {"category": "A", "items": [1, 2]},
+            {"category": "B", "items": []},
+            {"category": "C"},  # expander returns None
+            {"category": "D", "items": [3]},
+        ])
+        pairs = []
+        data.for_each_expanded(lambda r: r.get("items"), lambda r, i: pairs.append((r["category"], i)))
+        self.assertEqual(pairs, [("A", 1), ("A", 2), ("D", 3)])
+
+    def test_select_many_with_result_selector(self):
+        departments = PyLinq([
+            {"name": "Eng", "employees": ["Alice", "Bob"]},
+            {"name": "HR", "employees": []},
+            {"name": "Ops", "employees": None},
+            {"name": "Sales", "employees": ["Charlie"]},
+        ])
+        result = departments.select_many(lambda d: d["employees"], lambda d, e: f"{d['name']}: {e}").to_list()
+        self.assertEqual(result, ["Eng: Alice", "Eng: Bob", "Sales: Charlie"])
+
+    def test_inner_join_drops_unmatched(self):
+        employees = PyLinq([
+            {"name": "Alice", "dept_id": 1},
+            {"name": "Bob", "dept_id": 99},  # no matching department
+            {"name": "Charlie", "dept_id": 2},
+        ])
+        departments = [{"id": 1, "name": "IT"}, {"id": 2, "name": "HR"}, {"id": 2, "name": "HR-2"}]
+        result = employees.inner_join(
+            departments,
+            lambda e: e["dept_id"],
+            lambda d: d["id"],
+            lambda e, d: (e["name"], d["name"]),
+        ).to_list()
+        self.assertEqual(result, [("Alice", "IT"), ("Charlie", "HR"), ("Charlie", "HR-2")])
+
+    def test_to_grouped_dictionary(self):
+        people = PyLinq([
+            {"id": 1, "name": "Alice", "dept": "IT"},
+            {"id": 2, "name": "Bob", "dept": "HR"},
+            {"id": 3, "name": "Charlie", "dept": "IT"},
+        ])
+
+        by_dept = people.to_grouped_dictionary(lambda p: p["dept"], lambda p: p["id"])
+        self.assertEqual(by_dept, {
+            "IT": {1: {"id": 1, "name": "Alice", "dept": "IT"}, 3: {"id": 3, "name": "Charlie", "dept": "IT"}},
+            "HR": {2: {"id": 2, "name": "Bob", "dept": "HR"}},
+        })
+
+        names_by_dept = people.to_grouped_dictionary(lambda p: p["dept"], lambda p: p["id"], lambda p: p["name"])
+        self.assertEqual(names_by_dept, {"IT": {1: "Alice", 3: "Charlie"}, "HR": {2: "Bob"}})
+
+        self.assertEqual(PyLinq().to_grouped_dictionary(lambda p: p, lambda p: p), {})
+
+    def test_set_operations_are_distinct_and_ordered(self):
+        nums = PyLinq([5, 1, 3, 1, 5, 2])
+        self.assertEqual(nums.union([4, 3, 6, 4]).to_list(), [5, 1, 3, 2, 4, 6])
+        self.assertEqual(nums.intersect([1, 5, 9]).to_list(), [5, 1])
+        self.assertEqual(nums.except_for([3]).to_list(), [5, 1, 2])
+        self.assertEqual(nums.missing_from([3]).to_list(), [5, 1, 2])
+
+    def test_chunk(self):
+        nums = PyLinq([1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(nums.chunk(3).map(lambda c: c.to_list()).to_list(), [[1, 2, 3], [4, 5, 6], [7]])
+        self.assertEqual(nums.take(6).chunk(3).map(lambda c: c.to_list()).to_list(), [[1, 2, 3], [4, 5, 6]])
+        self.assertEqual(nums.chunk(10).map(lambda c: c.to_list()).to_list(), [[1, 2, 3, 4, 5, 6, 7]])
+        self.assertEqual(PyLinq().chunk(2).to_list(), [])
+        for bad_size in (0, -1):
+            with self.subTest(size=bad_size), self.assertRaises(ValueError):
+                nums.chunk(bad_size)
+
+    def test_count_values(self):
+        words = PyLinq(["Apple", "apple", "Banana", 3, 3])
+        self.assertEqual(words.count_values(), {"Apple": 1, "apple": 1, "Banana": 1, 3: 2})
+        self.assertEqual(words.count_values(case_sensitive=False), {"apple": 2, "banana": 1, 3: 2})
+        self.assertEqual(PyLinq().count_values(), {})
+
+    def test_first_and_single_or_default_default_to_none(self):
+        self.assertIsNone(PyLinq().first_or_default())
+        self.assertIsNone(PyLinq([1, 2]).single_or_default())
+
+    def test_flatten(self):
+        nested = PyLinq([[1, 2], (3,), [], range(4, 6)])
+        self.assertEqual(nested.flatten().to_list(), [1, 2, 3, 4, 5])
+        self.assertEqual(PyLinq([[[1]], [[2]]]).flatten().to_list(), [[1], [2]], "only one level is flattened")
+
+    def test_map_concurrent_async(self):
+        async def double(x: int) -> int:
+            await asyncio.sleep(0)
+            return x * 2
+
+        nums = PyLinq([1, 2, 3, 4])
+        self.assertEqual(asyncio.run(nums.map_concurrent_async(double)).to_list(), [2, 4, 6, 8])
+        self.assertEqual(asyncio.run(nums.map_concurrent_async(double, max_concurrency=2)).to_list(), [2, 4, 6, 8])
+        self.assertEqual(asyncio.run(PyLinq().map_concurrent_async(double)).to_list(), [])
+
+    def test_map_concurrent_async_respects_max_concurrency(self):
+        running = 0
+        peak = 0
+
+        async def track(x: int) -> int:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.001)
+            running -= 1
+            return x
+
+        asyncio.run(PyLinq(range(10)).map_concurrent_async(track, max_concurrency=3))
+        self.assertLessEqual(peak, 3)
+
+    def test_map_concurrent_async_rejects_bad_concurrency(self):
+        async def identity(x):
+            return x
+
+        with self.assertRaises(ValueError):
+            asyncio.run(PyLinq([1]).map_concurrent_async(identity, max_concurrency=0))
+
+    def test_prepend(self):
+        nums = PyLinq([2, 3])
+        self.assertIs(nums.prepend(1), nums)
+        self.assertEqual(nums.to_list(), [1, 2, 3])
+
+    def test_to_list_returns_a_copy(self):
+        nums = PyLinq([1, 2])
+        as_list = nums.to_list()
+        as_list.append(3)
+        self.assertEqual(nums.to_list(), [1, 2])
+
+    def test_to_pyarrow_array(self):
+        fake_pyarrow = types.ModuleType("pyarrow")
+        fake_pyarrow.array = mock.MagicMock(return_value="arrow-array")  # type: ignore[attr-defined]
+        with mock.patch.dict(sys.modules, {"pyarrow": fake_pyarrow}):
+            self.assertEqual(PyLinq([1, 2, 3]).to_pyarrow_array(type="int64"), "arrow-array")
+        fake_pyarrow.array.assert_called_once_with([1, 2, 3], type="int64")  # type: ignore[attr-defined]
+
+    def test_to_pyarrow_array_propagates_conversion_errors(self):
+        class ArrowTypeError(TypeError):
+            pass
+
+        fake_pyarrow = types.ModuleType("pyarrow")
+        fake_pyarrow.array = mock.MagicMock(side_effect=ArrowTypeError("bad type"))  # type: ignore[attr-defined]
+        with mock.patch.dict(sys.modules, {"pyarrow": fake_pyarrow}), self.assertRaises(ArrowTypeError):
+            PyLinq([1, "a"]).to_pyarrow_array()
+
+    def test_to_pyarrow_array_without_pyarrow(self):
+        with mock.patch.dict(sys.modules, {"pyarrow": None}), self.assertRaisesRegex(ImportError, "pip install pyarrow"):
+            PyLinq([1]).to_pyarrow_array()
+
+    def test_to_pyarrow_array_empty(self):
+        with self.assertRaises(ValueError):
+            PyLinq().to_pyarrow_array()
+
+    def test_transpose(self):
+        rows = PyLinq([(1, "a"), (2, "b"), (3, "c")])
+        self.assertEqual(rows.transpose().map(lambda c: c.to_list()).to_list(), [[1, 2, 3], ["a", "b", "c"]])
+        ragged = PyLinq([[1, 2, 3], [4, 5]])
+        self.assertEqual(ragged.transpose().map(lambda c: c.to_list()).to_list(), [[1, 4], [2, 5]])
+        self.assertEqual(PyLinq().transpose().to_list(), [])
+
+    def test_transpose_errors(self):
+        with self.assertRaisesRegex(TypeError, "must be iterable"):
+            PyLinq([1, 2]).transpose()
+
+        class Exploding:
+            def __iter__(self):
+                raise KeyError("boom")
+
+        with self.assertRaisesRegex(RuntimeError, "unexpected error occurred during transpose"):
+            PyLinq([Exploding()]).transpose()
+
+    def test_first_last_single_errors_are_consistent(self):
+        empty = PyLinq()
+        nums = PyLinq([1, 2, 3])
+        cases = {
+            "first empty": (empty.first, "Sequence contains no elements"),
+            "last empty": (empty.last, "Sequence contains no elements"),
+            "single empty": (empty.single, "Sequence contains no elements"),
+            "single empty with predicate": (lambda: empty.single(lambda x: True), "Sequence contains no elements"),
+            "first no match": (lambda: nums.first(lambda x: x > 5), "No element satisfies the condition"),
+            "last no match": (lambda: nums.last(lambda x: x > 5), "No element satisfies the condition"),
+            "single no match": (lambda: nums.single(lambda x: x > 5), "No element satisfies the condition"),
+            "single many": (nums.single, "Sequence contains more than one element"),
+            "single many matches": (lambda: nums.single(lambda x: x > 1), "More than one element satisfies the condition"),
+        }
+        for name, (call, message) in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, message):
+                call()
+
+    def test_single_stops_after_second_match(self):
+        checked = []
+
+        def is_big(x):
+            checked.append(x)
+            return x > 1
+
+        with self.assertRaises(ValueError):
+            PyLinq([1, 2, 3, 4, 5]).single(is_big)
+        self.assertEqual(checked, [1, 2, 3])
+
+    def test_single_or_default_does_not_swallow_predicate_errors(self):
+        def broken(x):
+            raise ValueError("bug in predicate")
+
+        with self.assertRaisesRegex(ValueError, "bug in predicate"):
+            PyLinq([1]).single_or_default(0, broken)
+
+    def test_single_returns_falsy_values(self):
+        self.assertIsNone(PyLinq([None]).single())
+        self.assertEqual(PyLinq([0, 1]).single(lambda x: x == 0), 0)
+        self.assertEqual(PyLinq([0, 1]).single_or_default(99, lambda x: x == 0), 0)

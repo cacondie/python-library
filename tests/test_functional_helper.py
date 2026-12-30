@@ -1,6 +1,12 @@
+import asyncio
 from unittest import TestCase, mock
+import threading
 import time
-from src.pylinq.functional_helpers import (
+from pylinq.functional_helpers import (
+    Pipe,
+    for_each_async,
+    map_to_list,
+    time_function,
     for_each,
     filter_map,
     for_each_concurrent,
@@ -256,3 +262,52 @@ class FunctionHelpersTests(TestCase):
         self.assertListEqual(list(select_many_and_map_sub_elements([], lambda x: x, lambda y: y)), [])
         # Expander returns empty iterables
         self.assertListEqual(list(select_many_and_map_sub_elements([[], []], lambda x: x, lambda y: y)), [])
+
+    def test_for_each_expanded_multiple_actions_skips_empty_expansions(self):
+        data = [{"id": 1, "values": None}, {"id": 2, "values": []}, {"id": 3, "values": ["a"]}]
+        results = []
+        for_each_expanded_multiple_actions(lambda d: d["values"], [lambda r, v: results.append((r["id"], v))], data)
+        self.assertListEqual(results, [(3, "a")])
+
+    def test_concurrent_helpers_default_worker_count(self):
+        data = [1, 2, 3, 4]
+        self.assertListEqual(map_concurrent(lambda x: x + 1, data), [2, 3, 4, 5])
+        self.assertListEqual(filter_concurrent(lambda x: x > 2, data), [3, 4])
+        seen = []
+        lock = threading.Lock()
+
+        def record(x):
+            with lock:
+                seen.append(x)
+
+        for_each_concurrent(record, data)
+        self.assertListEqual(sorted(seen), data)
+
+    def test_map_to_list(self):
+        self.assertListEqual(map_to_list(str, [1, 2, 3]), ["1", "2", "3"])
+        self.assertListEqual(map_to_list(str, iter([])), [])
+
+    def test_for_each_async(self):
+        seen = []
+
+        async def record(x):
+            await asyncio.sleep(0)
+            seen.append(x)
+
+        asyncio.run(for_each_async(record, [1, 2, 3]))
+        self.assertListEqual(seen, [1, 2, 3])
+
+    def test_time_function(self):
+        def add(a, b, scale=1):
+            return (a + b) * scale
+
+        with mock.patch("builtins.print") as mock_print:
+            result, duration = time_function(add, 2, 3, scale=10)
+        self.assertEqual(result, 50)
+        self.assertGreaterEqual(duration, 0)
+        self.assertIn("Function 'add' took", mock_print.call_args.args[0])
+
+    def test_pipe(self):
+        pipe = Pipe(" Hello ").then(str.strip).then(str.replace, "l", "L").then(lambda s, suffix: s + suffix, suffix="!")
+        self.assertEqual(pipe.value, "HeLLo!")
+        self.assertEqual(Pipe(5).value, 5)

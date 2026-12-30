@@ -12,11 +12,11 @@ for cookie_section in split_by_semi_colon:
 ```
 Refactored to:
 ```python
-def split_cookie(cookie_section: str) -> Result[tuple[str, str]]:
+def split_cookie(cookie_section: str) -> Result[tuple[str, str], Exception]:
     cookie_parts = cookie_section.split("=")
     if len(cookie_parts) > 2:
         return Err(NotImplementedError("Not ready for this"))
-    return Ok(cookie_parts[0].strip(), cookie_parts[1].strip())
+    return Ok((cookie_parts[0].strip(), cookie_parts[1].strip()))
 
 cookies = PyLinq(raw_cookie_string.split(";")) \
     .map(lambda c: split_cookie(c).unwrap()) \
