@@ -1,12 +1,13 @@
+from __future__ import annotations
+
 from abc import ABC
-from typing import Any, Callable, Generic, Literal, TypeVar
+from collections.abc import Callable
+from typing import Any, Literal
 
-T = TypeVar("T")  # Success type
-E = TypeVar("E")  # Error type
-U = TypeVar("U")  # Other
+# from .result import Err, Ok, Result
 
 
-class Option(Generic[T], ABC):
+class Option[T](ABC):
     value: T
 
     def is_some(self) -> bool:
@@ -29,44 +30,43 @@ class Option(Generic[T], ABC):
         """Returns the value if Some, otherwise calls `func` to get a default."""
         return self.value if isinstance(self, Some) else func()
 
-    def map(self, func: Callable[[T], U]) -> "Option[U]":
+    def map[U](self, func: Callable[[T], U]) -> Option[U]:
         """Applies a function to the value if Some, otherwise returns NoneOption."""
         return Some(func(self.value)) if isinstance(self, Some) else NoneOption
 
-    def and_then(self, func: Callable[[T], "Option[U]"]) -> U:
-        """Applies a function that returns an Option if Some, otherwise returns None."""
+    def and_then[U](self, func: Callable[[T], Option[U]]) -> Option[U]:
+        """Applies a function that returns an Option if Some, otherwise returns NoneOption."""
         return func(self.value) if isinstance(self, Some) else NoneOption
 
+    def ok_or[E](self, error: E) -> Result[T, E]:
+        """Converts Some to Ok and NoneOption to Err with the supplied error."""
+        if isinstance(self, Some):
+            return Ok(self.value)
+        return Err(error)
 
-class Some(Option[T]):
+
+class Some[T](Option[T]):
     def __init__(self, value: T) -> None:
         self.value = value
 
     def __repr__(self):
         return f"Some({self.value})"
 
-    def __eq__(self, other_value: Any) -> bool:
+    def __eq__(self, other_value: object) -> bool:
         if not isinstance(other_value, Some):
             return False
-        if self.value == other_value.unwrap():
-            return True
-        return False
-            
+        return self.value == other_value.unwrap()
 
-class None_(Option[T]):
-    def __repr__(self) -> Literal['NoneOption']:
+
+class None_[T](Option[T]):
+    def __repr__(self) -> Literal["NoneOption"]:
         return "NoneOption"
 
-    def __str__(self) -> Literal['NoneOption']:
+    def __str__(self) -> Literal["NoneOption"]:
         return self.__repr__()
 
     def __eq__(self, value) -> bool:
-        if value is None:
-            return True
-        elif isinstance(value, None_):
-            return True
-        else:
-            return False
+        return value is None or isinstance(value, None_)
 
 
 NoneOption: Option[Any] = None_()

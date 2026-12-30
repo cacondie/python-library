@@ -1,19 +1,54 @@
-from concurrent.futures import ThreadPoolExecutor
 import itertools
 import multiprocessing
-from typing import Iterable, Callable, Iterator, Optional, TypeVar
+import time
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Optional
 
-T = TypeVar("T")  # Any Type
-U = TypeVar("U")  # Any Other Type
-V = TypeVar("V")  # Any Other Type
+
+def map_to_list[T, U](selector: Callable[[T], U], collection: Iterable[T]) -> list[U]:
+    return list(map(selector, collection))
 
 
-def for_each(action: Callable[[T], None], collection: Iterable[T]) -> None:
+def filter_map[T, U](filter_function: Callable[[T], bool], map_function: Callable[[T], U], iterable: Iterable[T]) -> Iterator[U]:
+    for item in iterable:
+        if filter_function(item):
+            yield map_function(item)
+
+
+def filter_concurrent[T](predicate: Callable[[T], bool], collection: Iterable[T], max_number_of_workers: Optional[int] = None) -> list[T]:
+    """
+    Filters a collection based on a predicate function applied concurrently.
+    Best functions that have some sort of waiting (like IO or network calls).
+    Returns a list of items for which the predicate returned True, in original order.
+    """
+    if max_number_of_workers is None:
+        max_number_of_workers = multiprocessing.cpu_count()
+
+    # Convert to list to safely handle generators and check for emptiness
+    collection_list = list(collection)
+    if not collection_list:
+        return []
+
+    with ThreadPoolExecutor(max_workers=max_number_of_workers) as pool:
+        # Pass the materialized list to pool.map
+        boolean_results = list(pool.map(predicate, collection_list))
+
+    # Use the materialized list for zipping as well
+    return [item for item, keep in zip(collection_list, boolean_results) if keep]
+
+
+def for_each[T](action: Callable[[T], None], collection: Iterable[T]) -> None:
     for item in collection:
         action(item)
 
 
-def for_each_expanded(expander: Callable[[T], Iterable[U]], action: Callable[[T, U], None], collection: Iterable[T]) -> None:
+async def for_each_async[T](action: Callable[[T], Awaitable[None]], collection: Iterable[T]) -> None:
+    for item in collection:
+        await action(item)
+
+
+def for_each_expanded[T, U](expander: Callable[[T], Iterable[U]], action: Callable[[T, U], None], collection: Iterable[T]) -> None:
     """
     For each element in the collection, expands it into a sequence of sub-elements
     and performs an action on each (original_element, sub_element) pair.
@@ -26,12 +61,13 @@ def for_each_expanded(expander: Callable[[T], Iterable[U]], action: Callable[[T,
     """
     for item_t in collection:
         expanded_items_u = expander(item_t)
+        # Ensure expander actually returns an iterable, not None, if no sub-items
         if expanded_items_u:
             for item_u in expanded_items_u:
                 action(item_t, item_u)
 
 
-def for_each_expanded_multiple_actions(expander: Callable[[T], Iterable[U]], actions: Iterable[Callable[[T, U], None]], collection: Iterable[T]) -> None:
+def for_each_expanded_multiple_actions[T, U](expander: Callable[[T], Iterable[U]], actions: Iterable[Callable[[T, U], None]], collection: Iterable[T]) -> None:
     """
     For each element in the collection, expands it into a sequence of sub-elements
     and performs an action on each (original_element, sub_element) pair.
@@ -45,31 +81,22 @@ def for_each_expanded_multiple_actions(expander: Callable[[T], Iterable[U]], act
     """
     for item_t in collection:
         expanded_items_u = expander(item_t)
+        # Ensure expander actually returns an iterable, not None, if no sub-items
         if expanded_items_u:
             for item_u in expanded_items_u:
                 for action in actions:
                     action(item_t, item_u)
 
 
-def for_each_concurrent(action: Callable[[T], None], collection: Iterable[T], max_number_of_workers: Optional[int] = None) -> None:
+def for_each_concurrent[T](action: Callable[[T], None], collection: Iterable[T], max_number_of_workers: Optional[int] = None) -> None:
     """
     Applies an action to each item in a collection concurrently.
     Best actions that have some sort of waiting (like IO or network calls).
     """
-    if max_number_of_workers is None:
-        max_number_of_workers = multiprocessing.cpu_count()
-
-    with ThreadPoolExecutor(max_number_of_workers) as pool:
-        list(pool.map(action, collection))
+    map_concurrent(action, collection, max_number_of_workers)
 
 
-def filter_map(filter_function: Callable[[T], bool], map_function: Callable[[T], U], iterable: Iterable[T]) -> Iterator[U]:
-    for item in iterable:
-        if filter_function(item):
-            yield map_function(item)
-
-
-def map_concurrent(map_function: Callable[[T], U], collection: Iterable[T], max_number_of_workers: Optional[int] = None) -> list[U]:
+def map_concurrent[T, U](map_function: Callable[[T], U], collection: Iterable[T], max_number_of_workers: Optional[int] = None) -> list[U]:
     """
     Applies a transformation function to each item in a collection concurrently.
     Best functions that have some sort of waiting (like IO or network calls).
@@ -82,26 +109,7 @@ def map_concurrent(map_function: Callable[[T], U], collection: Iterable[T], max_
         return list(pool.map(map_function, collection))
 
 
-def filter_concurrent(predicate: Callable[[T], bool], collection: Iterable[T], max_number_of_workers: Optional[int] = None) -> list[T]:
-    """
-    Filters a collection based on a predicate function applied concurrently.
-    Best functions that have some sort of waiting (like IO or network calls).
-    Returns a list of items for which the predicate returned True, in original order.
-    """
-    if max_number_of_workers is None:
-        max_number_of_workers = multiprocessing.cpu_count()
-
-    collection_list = list(collection)
-    if not collection_list:
-        return []
-
-    with ThreadPoolExecutor(max_workers=max_number_of_workers) as pool:
-        boolean_results = list(pool.map(predicate, collection_list))
-
-    return [item for item, keep in zip(collection_list, boolean_results) if keep]
-
-
-def select_many(expander: Callable[[T], Iterable[U]], collection: Iterable[T]) -> Iterator[U]:
+def select_many[T, U](expander: Callable[[T], Iterable[U]], collection: Iterable[T]) -> Iterator[U]:
     """
     Applies an expander function to each element of a collection,
     where the expander returns an iterable, and then flattens (chains) the
@@ -116,22 +124,51 @@ def select_many(expander: Callable[[T], Iterable[U]], collection: Iterable[T]) -
     Returns:
         An iterator yielding elements of type U.
     """
+    # You can also write:
+    # for item_t in collection:
+    #     expanded_items_u = expander(item_t)
+    #     if expanded_items_u:
+    #         yield from expanded_items_u
     return itertools.chain.from_iterable(map(expander, collection))
 
 
-def select_many_and_map(expander: Callable[[T], Iterable[U]], mapper: Callable[[T, U], V], collection: Iterable[T]) -> Iterator[V]:
+def select_many_and_map[T, U, V](expander: Callable[[T], Iterable[U]], mapper: Callable[[T, U], V], collection: Iterable[T]) -> Iterator[V]:
     for item_t, item_u in _expand_item_pairs(collection, expander):
         yield mapper(item_t, item_u)
 
 
-def select_many_and_map_sub_elements(collection: Iterable[T], expander: Callable[[T], Iterable[U]], sub_element_mapper: Callable[[U], V]) -> Iterator[V]:
-    for _, item_u in _expand_item_pairs(collection, expander):
+def select_many_and_map_sub_elements[T, U, V](collection: Iterable[T], expander: Callable[[T], Iterable[U]], sub_element_mapper: Callable[[U], V]) -> Iterator[V]:
+    for _, item_u in _expand_item_pairs(collection, expander):  # item_t is ignored here
         yield sub_element_mapper(item_u)
 
 
-def _expand_item_pairs(collection: Iterable[T], expander: Callable[[T], Iterable[U]]) -> Iterator[tuple[T, U]]:
+def _expand_item_pairs[T, U](collection: Iterable[T], expander: Callable[[T], Iterable[U]]) -> Iterator[tuple[T, U]]:
     for item_t in collection:
         expanded_items_u = expander(item_t)
-        if expanded_items_u:
+        if expanded_items_u:  # Ensure expander actually returns an iterable
             for item_u in expanded_items_u:
                 yield (item_t, item_u)
+
+
+def time_function(func: Callable, *args, **kwargs) -> tuple[object, float]:
+    """
+    A simple function that measures the execution time of another function.
+    """
+    start_time = time.perf_counter()
+    result = func(*args, **kwargs)
+    end_time = time.perf_counter()
+    duration = end_time - start_time
+    print(f"Function '{func.__name__}' took {duration:.4f} seconds to run.")
+    return (result, duration)
+
+
+class Pipe:
+    def __init__(self, value: Any) -> None:
+        self._value = value
+
+    def then(self, func, *args, **kwargs) -> "Pipe":
+        return Pipe(func(self._value, *args, **kwargs))
+
+    @property
+    def value(self):
+        return self._value
