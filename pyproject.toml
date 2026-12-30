@@ -9,13 +9,11 @@ backend-path = ["."] # Often needed if setuptools needs to find setup.cfg/setup.
 
 [project]
 name = "pylinq"
-version = "0.1.3"
+version = "0.2.0"
 description = "A python implmentation of LINQ as well as some other functional helps"
 readme = "README.md"
-requires-python = ">=3.12"
-dependencies = [
-    "build>=1.2.2.post1",
-]
+requires-python = ">=3.13"
+dependencies = []
 authors = [
     { name = "Craig Condie", email = "craig.a.condie@gmail.com" },
 ]
@@ -25,3 +23,18 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["src"] 
+
+[dependency-groups]
+dev = [
+    "build>=1.6.1",
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=pylinq --cov-branch --cov-report=term-missing"
+
+[tool.coverage.report]
+fail_under = 100
